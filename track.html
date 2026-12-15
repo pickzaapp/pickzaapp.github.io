@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Track your Pickza delivery</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" integrity="sha384-c6Rcwz4e4CITMbu/NBmnNS8yN2sC3cUElMEMfP3vqqKFp7GOYaaBBCqmaWBjmkjb" crossorigin="anonymous">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" integrity="sha384-NElt3Op+9NBMCYaef5HxeJmU4Xeard/Lku8ek6hoPTvYkQPh3zLIrJP7KiRocsxO" crossorigin="anonymous"></script>
+  <style>
+    :root { --navy: #14213D; --orange: #FF7A1A; --bg: #f6f6f4; --card: #fff; --text: #1b1b1b; --muted: #666; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #111; --card: #1c1c1c; --text: #eee; --muted: #aaa; } }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
+    header { background: var(--navy); color: #fff; padding: 16px; font-weight: 800; font-size: 20px; }
+    header span { color: var(--orange); }
+    main { max-width: 520px; margin: 0 auto; padding: 16px; }
+    .card { background: var(--card); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
+    .status { font-size: 22px; font-weight: 700; }
+    .code { font-size: 40px; letter-spacing: 8px; font-weight: 800; color: var(--orange); }
+    .muted { color: var(--muted); font-size: 14px; }
+    ol { padding-left: 20px; margin: 8px 0 0; } li { margin: 4px 0; } li.done { color: var(--muted); }
+    li.now { font-weight: 700; }
+    a.map { display: inline-block; margin-top: 8px; color: var(--orange); }
+    .stars button { font-size: 28px; background: none; border: none; cursor: pointer; color: var(--orange); }
+    textarea { width: 100%; min-height: 60px; }
+    #map { height: 260px; border-radius: 12px; margin-bottom: 12px; display: none; }
+    button.send { background: var(--navy); color: #fff; border: 0; padding: 12px 16px; border-radius: 8px; font-weight: 700; }
+  </style>
+</head>
+<body>
+<header>Pick<span>za</span></header>
+<main><div id="map"></div><div id="app"><div class="card">Loading your delivery...</div></div></main>
+
+<script src="config.js"></script>
+<script>
+  // Fill these in (public values, safe to ship) or inject them at deploy time.
+  const SUPABASE_URL = window.PICKZA_SUPABASE_URL || 'https://YOUR-PROJECT.supabase.co';
+  const SUPABASE_ANON_KEY = window.PICKZA_SUPABASE_ANON_KEY || 'YOUR-ANON-KEY';
+
+  const token = new URLSearchParams(location.search).get('t');
+  const steps = [
+    ['rider_assigned', 'Rider on the way to pick up'],
+    ['picked_up', 'Picked up, on the way to you'],
+    ['at_dropoff', 'Rider has arrived'],
+    ['delivered', 'Delivered'],
+  ];
+  const labels = {
+    pending_payment: 'Order being confirmed', searching: 'Finding a rider', rider_assigned: 'Rider on the way to pick up',
+    at_pickup: 'Rider collecting your package', picked_up: 'On the way to you', at_dropoff: 'Your rider has arrived',
+    delivered: 'Delivered', cancelled: 'This delivery was cancelled', no_rider_found: 'Delivery could not start',
+    failed_delivery: 'We could not reach you', returning: 'Package returning to the sender', returned: 'Returned to the sender',
+  };
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  async function rpc(fn, body) {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+      method: 'POST',
+      headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const text = await res.text();
+    return text ? JSON.parse(text) : null;
+  }
+
+  let rating = 5;
+  // Free map: OpenStreetMap tiles via Leaflet. Kept outside #app so it is not
+  // rebuilt on every refresh; only the rider marker moves.
+  let lmap, homeMarker, riderMarker, fitted = false;
+  function drawMap(d) {
+    const box = document.getElementById('map');
+    if (!window.L || d.dropoff_lat == null) { box.style.display = 'none'; return; }
+    box.style.display = 'block';
+    const home = [d.dropoff_lat, d.dropoff_lng];
+    if (!lmap) {
+      lmap = L.map(box, { zoomControl: true }).setView(home, 15);
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19, attribution: '&copy; OpenStreetMap contributors',
+      }).addTo(lmap);
+      homeMarker = L.marker(home, { title: 'You' }).addTo(lmap).bindPopup('Delivery address');
+    }
+    if (d.rider_lat != null) {
+      const r = [d.rider_lat, d.rider_lng];
+      if (!riderMarker) {
+        riderMarker = L.circleMarker(r, { radius: 10, color: '#fff', weight: 3, fillColor: '#FF7A1A', fillOpacity: 1 })
+          .addTo(lmap).bindTooltip(String(d.rider_first_name || 'Rider'));
+      } else riderMarker.setLatLng(r);
+      if (!fitted) { lmap.fitBounds([home, r], { padding: [40, 40], maxZoom: 16 }); fitted = true; }
+    } else if (riderMarker) { lmap.removeLayer(riderMarker); riderMarker = null; }
+  }
+  function render(d) {
+    const app = document.getElementById('app');
+    if (!d) { app.innerHTML = '<div class="card">This tracking link is not valid.</div>'; return; }
+    const order = ['rider_assigned', 'at_pickup', 'picked_up', 'at_dropoff', 'delivered'];
+    const nowIdx = order.indexOf(d.status);
+    const list = steps.map(([s, label]) => {
+      const i = order.indexOf(s);
+      const cls = nowIdx > i ? 'done' : (nowIdx === i || (s === 'rider_assigned' && d.status === 'at_pickup') ? 'now' : '');
+      return `<li class="${cls}">${esc(label)}</li>`;
+    }).join('');
+    drawMap(d);
+    const map = '';
+    app.innerHTML = `
+      <div class="card">
+        <div class="muted">Delivery ${esc(d.code)} for ${esc(d.receiver_name)}</div>
+        <div class="status">${esc(labels[d.status] || d.status)}</div>
+        <div class="muted">${esc(d.dropoff_address)}</div>
+        ${d.rider_first_name ? `<p>Your rider: <b>${esc(d.rider_first_name)}</b> (${esc(d.rider_vehicle)})</p>` : ''}
+        ${map}
+        <ol>${list}</ol>
+      </div>
+      ${d.delivery_code ? `<div class="card"><div class="muted">Give this code to your rider</div><div class="code">${esc(d.delivery_code)}</div></div>` : ''}
+      ${d.can_rate ? `<div class="card"><b>How was your delivery?</b>
+        <div class="stars" id="stars"></div>
+        <textarea id="comment" placeholder="Anything to add? (optional)"></textarea><br><br>
+        <button class="send" id="send">Send rating</button></div>` : ''}`;
+    if (d.can_rate) {
+      const drawStars = () => document.getElementById('stars').innerHTML =
+        [1, 2, 3, 4, 5].map((n) => `<button aria-label="${n} stars" data-n="${n}">${n <= rating ? '★' : '☆'}</button>`).join('');
+      drawStars();
+      document.getElementById('stars').onclick = (e) => { if (e.target.dataset.n) { rating = +e.target.dataset.n; drawStars(); } };
+      document.getElementById('send').onclick = async () => {
+        await rpc('rate_by_tracking_token', { p_token: token, p_score: rating, p_comment: document.getElementById('comment').value || null });
+        load();
+      };
+    }
+  }
+
+  async function load() {
+    try { render(await rpc('get_tracking', { p_token: token })); }
+    catch (e) { document.getElementById('app').innerHTML = '<div class="card">Could not load your delivery. Try again in a moment.</div>'; }
+  }
+  load();
+  setInterval(load, 10000);
+</script>
+</body>
+</html>
