@@ -41,8 +41,11 @@
       if (r.ok) {
         box.innerHTML = '<h1 class="ok">Password changed</h1><p>Open the Pickza app and sign in with your new password.</p>';
       } else {
+        const e = await r.json().catch(() => ({}));
         btn.disabled = false; msg.className = 'err';
-        msg.textContent = 'Could not save. The link may have expired: ask the app for a new email.';
+        msg.textContent = e.error_code === 'same_password' ? 'Choose a password different from your old one.'
+          : e.error_code === 'weak_password' ? 'This password is too weak. Use a longer one.'
+          : 'Could not save. The link may have expired: ask the app for a new email.';
       }
     };
   } else if (token) {
