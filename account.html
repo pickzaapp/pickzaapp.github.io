@@ -1,0 +1,54 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pickza account</title><link rel="stylesheet" href="style.css">
+<style>
+  input { width: 100%; padding: 14px; font-size: 16px; border-radius: 12px; border: 1px solid #8886; margin: 6px 0 12px; background: var(--card); color: var(--text); }
+  button { width: 100%; padding: 14px; font-size: 16px; font-weight: 700; border: 0; border-radius: 12px; background: var(--orange); color: #fff; cursor: pointer; }
+  button:disabled { opacity: .6; }
+  .ok { color: #1E9E61; font-weight: 700; } .err { color: #d33; }
+</style></head><body>
+<header><a href="index.html">Pick<span>za</span></a></header>
+<main><div class="card" id="box"><p>Loading...</p></div></main>
+<script src="config.js"></script>
+<script>
+  // Landing page for links in Pickza account emails:
+  //   type=recovery -> choose a new password
+  //   type=signup / email_change -> "email confirmed"
+  const box = document.getElementById('box');
+  const p = new URLSearchParams(location.hash.slice(1) || location.search.slice(1));
+  const token = p.get('access_token');
+  const type = p.get('type');
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  history.replaceState(null, '', location.pathname); // keep the token out of the address bar
+
+  if (p.get('error_description')) {
+    box.innerHTML = `<h1>Link not valid</h1><p class="err">${esc(p.get('error_description'))}</p><p>Open the app and ask for a new email.</p>`;
+  } else if (token && type === 'recovery') {
+    box.innerHTML = `<h1>Choose a new password</h1>
+      <label>New password (6+ characters)<input id="pw" type="password" autocomplete="new-password" minlength="6"></label>
+      <label>Repeat new password<input id="pw2" type="password" autocomplete="new-password" minlength="6"></label>
+      <button id="save">Save new password</button><p id="msg"></p>`;
+    document.getElementById('save').onclick = async () => {
+      const pw = document.getElementById('pw').value, pw2 = document.getElementById('pw2').value;
+      const msg = document.getElementById('msg');
+      if (pw.length < 6) { msg.className = 'err'; msg.textContent = 'Use at least 6 characters.'; return; }
+      if (pw !== pw2) { msg.className = 'err'; msg.textContent = 'The two passwords are not the same.'; return; }
+      const btn = document.getElementById('save'); btn.disabled = true;
+      const r = await fetch(`${window.PICKZA_SUPABASE_URL}/auth/v1/user`, {
+        method: 'PUT',
+        headers: { apikey: window.PICKZA_SUPABASE_ANON_KEY, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: pw }),
+      });
+      if (r.ok) {
+        box.innerHTML = '<h1 class="ok">Password changed</h1><p>Open the Pickza app and sign in with your new password.</p>';
+      } else {
+        btn.disabled = false; msg.className = 'err';
+        msg.textContent = 'Could not save. The link may have expired: ask the app for a new email.';
+      }
+    };
+  } else if (token) {
+    box.innerHTML = '<h1 class="ok">Email confirmed</h1><p>Your Pickza account is ready. Open the app and sign in.</p>';
+  } else {
+    box.innerHTML = '<h1>Pickza account</h1><p>Open the link from your Pickza email on this device.</p>';
+  }
+</script>
+</body></html>
